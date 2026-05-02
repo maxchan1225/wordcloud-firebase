@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>即時文字雲</title>
+  <script src="https://cdn.jsdelivr.net/npm/wordcloud@1.2.2/src/wordcloud2.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: 'Noto Sans TC', '微軟正黑體', sans-serif;
+      background: linear-gradient(135deg, #1a1a2e 0%, #16213e 50%, #0f3460 100%);
+      min-height: 100vh;
+      color: #fff;
+    }
+
+    header {
+      text-align: center;
+      padding: 28px 20px 16px;
+    }
+    header h1 {
+      font-size: 2rem;
+      letter-spacing: 4px;
+      background: linear-gradient(90deg, #e94560, #0f3460, #53d8fb);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    header p {
+      margin-top: 6px;
+      font-size: 0.9rem;
+      color: #aaa;
+    }
+
+    /* ── 輸入區 ── */
+    .input-section {
+      display: flex;
+      justify-content: center;
+      gap: 10px;
+      padding: 16px 20px;
+      flex-wrap: wrap;
+    }
+    .input-section input {
+      flex: 1;
+      max-width: 380px;
+      padding: 12px 18px;
+      border-radius: 30px;
+      border: 2px solid #53d8fb55;
+      background: rgba(255,255,255,0.08);
+      color: #fff;
+      font-size: 1.1rem;
+      outline: none;
+      transition: border 0.2s;
+    }
+    .input-section input::placeholder { color: #888; }
+    .input-section input:focus { border-color: #53d8fb; }
+    .input-section button {
+      padding: 12px 28px;
+      border-radius: 30px;
+      border: none;
+      background: linear-gradient(135deg, #e94560, #c0392b);
+      color: #fff;
+      font-size: 1rem;
+      font-weight: bold;
+      cursor: pointer;
+      transition: opacity 0.2s, transform 0.1s;
+    }
+    .input-section button:hover { opacity: 0.85; }
+    .input-section button:active { transform: scale(0.97); }
+    .input-section button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    /* 狀態訊息 */
+    #status {
+      text-align: center;
+      font-size: 0.85rem;
+      color: #53d8fb;
+      min-height: 22px;
+      padding: 0 20px 8px;
+      transition: opacity 0.3s;
+    }
+
+    /* ── 文字雲 ── */
+    .cloud-wrapper {
+      display: flex;
+      justify-content: center;
+      padding: 10px 20px 20px;
+    }
+    #canvas-container {
+      background: rgba(255,255,255,0.04);
+      border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 20px;
+      overflow: hidden;
+      width: min(900px, 96vw);
+      aspect-ratio: 16/9;
+      position: relative;
+    }
+    #wordcloud-canvas {
+      width: 100%;
+      height: 100%;
+    }
+    #empty-hint {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #555;
+      font-size: 1.1rem;
+      pointer-events: none;
+    }
+
+    /* 計數器 */
+    .stats {
+      text-align: center;
+      padding: 8px 0 24px;
+      font-size: 0.82rem;
+      color: #666;
+    }
+    .stats span { color: #53d8fb; font-weight: bold; }
+
+    /* 連線狀態 */
+    .dot {
+      display: inline-block;
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: #e94560;
+      margin-right: 6px;
+      animation: pulse 1.5s infinite;
+    }
+    .dot.live { background: #2ecc71; }
+    @keyframes pulse {
+      0%,100% { opacity: 1; }
+      50%      { opacity: 0.3; }
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <h1>✨ 即時文字雲</h1>
+  <p><span class="dot" id="dot"></span><span id="conn-status">連線中…</span></p>
+</header>
+
+<div class="input-section">
+  <input id="word-input" type="text" placeholder="輸入一個詞，按送出" maxlength="20" autocomplete="off">
+  <button id="submit-btn">送出</button>
+</div>
+<div id="status"></div>
+
+<div class="cloud-wrapper">
+  <div id="canvas-container">
+    <canvas id="wordcloud-canvas"></canvas>
+    <div id="empty-hint">等待大家輸入文字…</div>
+  </div>
+</div>
+<div class="stats">目前共 <span id="word-count">0</span> 筆資料・<span id="unique-count">0</span> 個不重複詞</div>
+
+<!-- Firebase SDK -->
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getFirestore, collection, addDoc, onSnapshot, serverTimestamp }
+    from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+
+  // ── Firebase 設定 ──
+  const firebaseConfig = {
+    apiKey: "AIzaSyB0HXQdfKtMH5t480kmAo3u-1emjCuiJvE",
+    authDomain: "teacherstudy-ac70b.firebaseapp.com",
+    projectId: "teacherstudy-ac70b",
+    storageBucket: "teacherstudy-ac70b.firebasestorage.app",
+    messagingSenderId: "1028149564309",
+    appId: "1:1028149564309:web:25f04802c852cc9bed5c9c"
+  };
+
+  const app = initializeApp(firebaseConfig);
+  const db  = getFirestore(app);
+  const COL = "wordcloud_words";
+
+  // ── DOM ──
+  const input      = document.getElementById("word-input");
+  const btn        = document.getElementById("submit-btn");
+  const statusEl   = document.getElementById("status");
+  const canvas     = document.getElementById("wordcloud-canvas");
+  const container  = document.getElementById("canvas-container");
+  const emptyHint  = document.getElementById("empty-hint");
+  const wordCount  = document.getElementById("word-count");
+  const uniqueCount= document.getElementById("unique-count");
+  const dot        = document.getElementById("dot");
+  const connStatus = document.getElementById("conn-status");
+
+  // ── 調整 canvas 解析度 ──
+  function resizeCanvas() {
+    canvas.width  = container.clientWidth;
+    canvas.height = container.clientHeight;
+  }
+  resizeCanvas();
+  window.addEventListener("resize", () => { resizeCanvas(); renderCloud(); });
+
+  // ── 送出 ──
+  async function submitWord() {
+    const word = input.value.trim().replace(/\s+/g, "");
+    if (!word) return;
+    btn.disabled = true;
+    statusEl.textContent = "送出中…";
+    try {
+      await addDoc(collection(db, COL), {
+        word,
+        created_at: serverTimestamp()
+      });
+      input.value = "";
+      statusEl.textContent = `✅ 「${word}」已收到！`;
+      setTimeout(() => statusEl.textContent = "", 2000);
+    } catch (e) {
+      statusEl.textContent = "❌ 送出失敗，請重試";
+      console.error(e);
+    }
+    btn.disabled = false;
+    input.focus();
+  }
+
+  btn.addEventListener("click", submitWord);
+  input.addEventListener("keydown", e => { if (e.key === "Enter") submitWord(); });
+
+  // ── 顏色 ──
+  const COLORS = [
+    "#e94560","#53d8fb","#f39c12","#2ecc71",
+    "#9b59b6","#1abc9c","#e67e22","#3498db"
+  ];
+  function randomColor() { return COLORS[Math.floor(Math.random() * COLORS.length)]; }
+
+  // ── 文字雲渲染 ──
+  let wordMap = {};
+  let renderTimer = null;
+
+  function renderCloud() {
+    const entries = Object.entries(wordMap);
+    emptyHint.style.display = entries.length ? "none" : "flex";
+    if (!entries.length) return;
+
+    const maxCount = Math.max(...entries.map(([,c]) => c));
+    const list = entries.map(([w, c]) => [
+      w,
+      Math.round(12 + (c / maxCount) * (canvas.width / 8))
+    ]);
+
+    WordCloud(canvas, {
+      list,
+      gridSize    : Math.round(canvas.width / 60),
+      weightFactor: 1,
+      fontFamily  : "'Noto Sans TC','微軟正黑體',sans-serif",
+      color       : () => randomColor(),
+      rotateRatio : 0.3,
+      rotationSteps: 2,
+      backgroundColor: "transparent",
+      shuffle     : true,
+    });
+  }
+
+  // ── 即時監聽 Firestore ──
+  onSnapshot(collection(db, COL), snapshot => {
+    dot.className = "dot live";
+    connStatus.textContent = "即時更新中";
+
+    wordMap = {};
+    snapshot.forEach(doc => {
+      const w = (doc.data().word || "").trim();
+      if (w) wordMap[w] = (wordMap[w] || 0) + 1;
+    });
+
+    wordCount.textContent  = snapshot.size;
+    uniqueCount.textContent = Object.keys(wordMap).length;
+
+    clearTimeout(renderTimer);
+    renderTimer = setTimeout(renderCloud, 300);
+  }, err => {
+    connStatus.textContent = "連線失敗";
+    console.error(err);
+  });
+</script>
+</body>
+</html>
